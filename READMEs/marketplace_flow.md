@@ -1,21 +1,25 @@
 # Quickstart: Marketplace Flow
 
-This batteries-included flow includes metadata, multiple services for one datatoken, and compute-to-data.
+This batteries-included flow includes metadata and a download service for one datatoken.
 
-It focuses on Alice's experience as a publisher, and Bob's experience as a buyer & consumer. The rest are services used by Alice and Bob.
+It focuses on Alice's experience as a publisher, and Bob's experience as a buyer & consumer. 
+The rest are services used by Alice and Bob.
 
-Here's the steps.
+Here's the steps:
 1. Initialize services
 1. Alice publishes assets for data services (= publishes a datatoken contract and metadata)
 1. Alice mints 100 tokens
-1. Alice allows marketplace to sell her datatokens
-1. Marketplace posts asset for sale
+1. Alice makes datatokens available for sale in a Balancer pool
+1. Marketplace displays the asset with the available services and price of datatoken
 1. Value swap: Bob buys datatokens from marketplace
-1. Bob uses a service he just purchased (download)
+1. Bob uses a service by spending datatoken he just purchased (download)
 
 Let's go through each step.
 
-## 0. Installation
+## 0. Prerequisites and Installation
+Use an ethereum account with some eth balance on rinkeby. You can get rinkeby eth using 
+this [faucet](https://www.rinkeby.io/#faucet). Otherwise, run `ganache-cli` and replace 
+`rinkeby` with `ganache` when following the steps below.
 
 If you haven't installed yet:
 ```console
@@ -24,14 +28,29 @@ pip install ocean-lib
 
 ## 1. Initialize services
 
-This quickstart treats the publisher service, metadata store, and marketplace as 
-externally-run services. For convenience, we run them locally in default settings.
+This quickstart treats the publisher/provider service, metadata cache, and marketplace as 
+externally-run services. For convenience, we run them locally. Refer to each repo for 
+its own requirements and make sure they all point to `rinkeby` testnet.
 
+[Provider service](https://github.com/oceanprotocol/provider-py)
 ```
 docker run @oceanprotocol/provider-py:latest
-docker run @oceanprotocol/aquarius:latest
-docker run @oceanprotocol/marketplace:latest
 ```
+
+[Aquarius (Metadata cache)](https://github.com/oceanprotocol/aquarius)
+
+```
+docker run @oceanprotocol/aquarius:latest
+```
+
+[Market app](https://github.com/oceanprotocol/market)
+```
+git clone https://github.com/oceanprotocol/market.git
+cd market
+npm install
+npm start
+```
+Access the market app in the browser at `http://localhost:8000`.
 
 ## 2. Alice publishes assets for data services (= publishes a DataToken contract)
 
@@ -40,7 +59,6 @@ from ocean_utils.agreements.service_factory import ServiceDescriptor
 
 from ocean_lib.ocean.ocean import Ocean
 from ocean_lib.web3_internal.wallet import Wallet
-from ocean_lib.ocean.util import to_base_18
 from ocean_lib.data_provider.data_service_provider import DataServiceProvider
 
 #Alice's config
@@ -81,34 +99,28 @@ service_attributes = {
         }
     }
 
-service_endpoint = DataServiceProvider.get_download_endpoint(ocean.config)
+service_endpoint = DataServiceProvider.get_url(ocean.config)
 download_service = ServiceDescriptor.access_service_descriptor(service_attributes, service_endpoint)
 asset = ocean.assets.create(metadata, alice_wallet, service_descriptors=[download_service], data_token_address=token_address)
 assert token_address == asset.data_token_address
 
-did = asset.did
+did = asset.did  # did contains the datatoken address
 ```
 
 ## 3. Alice mints 100 tokens
 
 ```python
 
-alice_wallet = Wallet()  # From step 2
-data_token = DataToken()  # From step 2
-data_token.mint_tokens(alice_wallet.address, 1000.0, alice_wallet)
+data_token.mint_tokens(alice_wallet.address, 100.0, alice_wallet)
 ```
 
 ## 4. Alice creates a pool for trading her new data tokens
 
 ```python
-from ocean_lib.ocean.util import to_base_18
-
-token_address = ''  # From step 2
-
 pool = ocean.pool.create(
    token_address,
-   data_token_amount=500.0,
-   OCEAN_amount=5.0,
+   data_token_amount=100.0,
+   OCEAN_amount=10.0,
    from_wallet=alice_wallet
 )
 pool_address = pool.address
@@ -130,25 +142,31 @@ config = {
 }
 market_ocean = Ocean(config)
 
-did = ''  # from step 2
+did = ''  # from step 3
+pool_address = ''  # from step 4
 asset = market_ocean.assets.resolve(did)
 service1 = asset.get_service(ServiceTypes.ASSET_ACCESS)
-pool_address = ''
 pool = market_ocean.pool.get(pool_address)
 # price in OCEAN tokens per data token
-price_in_OCEAN = from_base_18(market_ocean.pool.get_token_price_base(pool_address))
+OCEAN_address = market_ocean.pool.ocean_address
+price_in_OCEAN = market_ocean.pool.calcInGivenOut(
+    pool_address, OCEAN_address, token_address, token_out_amount=1.0
+)
 
 # Display key asset information, such as the cost of each service
 # Each access to an assets service requires ONE datatoken
 tokens_amount = 1.0
 print(f"Service 1 costs {tokens_amount * price_in_OCEAN} OCEAN")
-OCEAN_address = market_ocean.pool.ocean_address
 OCEAN_usd_pool_address = ''
 USDT_token_address = ''
 ocn_pool = BPool(OCEAN_usd_pool_address)
-OCEAN_price = from_base_18(ocn_pool.getSpotPrice(
-    tokenIn_address=USDT_token_address,
-    tokenOut_address=OCEAN_address
+OCEAN_price = from_base_18(ocn_pool.calcInGivenOut(
+    ocn_pool.getBalance(USDT_token_address), 
+    ocn_pool.getDenormalizedWeight(USDT_token_address),
+    ocn_pool.getBalance(OCEAN_address), 
+    ocn_pool.getDenormalizedWeight(OCEAN_address),
+    tokenAmountOut_base=to_base_18(price_in_OCEAN),
+    swapFee_base=ocn_pool.getSwapFee()
 ))
 print(f"Service 1 costs {tokens_amount * price_in_OCEAN * OCEAN_price} USD")
 ```
@@ -156,40 +174,38 @@ print(f"Service 1 costs {tokens_amount * price_in_OCEAN * OCEAN_price} USD")
 ## 6. Value swap: Bob buys datatokens from marketplace (using datatoken <> OCEAN balancer pool)
 
 ```python
+from ocean_lib.ocean.util import to_base_18
+from ocean_lib.web3_internal.wallet import Wallet
 
+bob_wallet = Wallet(ocean.web3, private_key="PASTE BOB'S TEST PRIVATE KEY HERE")
 data_token = market_ocean.get_data_token(token_address)
 # This assumes bob_wallet already has sufficient OCEAN tokens to buy the data token. OCEAN tokens 
 # can be obtained through a crypto exchange or an on-chain pool such as balancer or uniswap
 market_ocean.pool.buy_data_tokens(
     pool_address, 
     amount_base=to_base_18(1.0), # buy one data token
-    max_OCEAN_amount_base=to_base_18(0.1), # pay maximum 0.1 OCEAN tokens
+    max_OCEAN_amount_base=to_base_18(price_in_OCEAN), # pay maximum 0.1 OCEAN tokens
     from_wallet=bob_wallet
 )
 
-
+print(f'bob has {data_token.token_balance(bob_wallet.address} datatokens.')
 ```
    
-## 7. Bob uses a service he just purchased (download)
+## 7. Bob uses a service from the asset he just purchased (download)
 
 ```python
 
-# Bob's config
-config = {
-   'network': 'rinkeby',
-}
-bob_ocean = Ocean(config)
-market_address = '0x111111'
-bob_wallet = Wallet(bob_ocean.web3, private_key='1234ef21b864d2cc526dbdb2a120bd2874c36c9d0a1fb7f8c63d7f7a8b41de8o')
-service = asset.get_service(ServiceTypes.ASSET_ACCESS)
-quote = bob_ocean.assets.order(asset.did, bob_wallet.address, service_index=service.index)
-order_tx_id = bob_ocean.assets.pay_for_service(quote.amount, quote.data_token_address, asset.did, service.index, market_address, bob_wallet)
-file_path = bob_ocean.assets.download(
+market_address = '0x<markets ethereum address to receive service fee'
+service = asset.get_service(ServiceTypes.ASSET_ACCESS)  # asset from step 5
+quote = market_ocean.assets.order(asset.did, bob_wallet.address, service_index=service.index)
+order_tx_id = market_ocean.assets.pay_for_service(
+    quote.amount, quote.data_token_address, asset.did, service.index, market_address, bob_wallet
+)
+file_path = market_ocean.assets.download(
     asset.did, 
     service.index, 
     bob_wallet, 
     order_tx_id, 
-    destination='~/my-datasets', 
-    index=0
+    destination='~/my-datasets'
 )
 ```
