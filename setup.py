@@ -23,7 +23,7 @@ install_requirements = [
     "requests>=2.21.0",
     "pytz",  # used minimally and unlikely to change, common dependency
     "enforce-typing==1.0.0.post1",
-    "eciespy==0.4.1",
+    "eciespy==0.4.6",
     "cryptography==41.0.7",
     "web3==6.14.0",
     # web3.py requires eth-abi, requests, and more,
