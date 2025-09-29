@@ -49,7 +49,7 @@ test_requirements = [
 dev_requirements = [
     "bumpversion==0.6.0",
     "pkginfo==1.9.6",
-    "twine==4.0.2",
+    "twine==6.2.0",
     "watchdog==3.0.0",
     "isort",
     "flake8",
